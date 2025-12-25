@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Starry Christmas Tree - Fixed Lighting</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #050a05; }
+        #canvas-container { width: 100vw; height: 100vh; background: radial-gradient(circle, #0a150a 0%, #050a05 100%); }
+        #loading {
+            position: fixed; inset: 0; background: #050a05; display: flex; 
+            justify-content: center; align-items: center; color: #d4af37; 
+            z-index: 100; font-family: sans-serif; transition: opacity 0.5s;
+        }
+        #ui-overlay {
+            position: absolute; top: 20px; left: 20px; color: #d4af37; 
+            font-family: 'Segoe UI', sans-serif; pointer-events: none; z-index: 10;
+            text-shadow: 0 0 10px rgba(0,0,0,0.5);
+        }
+        video { 
+            position: absolute; width: 160px; bottom: 20px; right: 20px; 
+            border-radius: 10px; opacity: 0.5; border: 1px solid #d4af37; 
+            transform: scaleX(-1);
+        }
+    </style>
+</head>
+<body>
+
+<div id="loading">✨ 正在点亮价值一条印尼盾的圣诞树...</div>
+
+<div id="ui-overlay">
+    <h1 style="letter-spacing: 2px;">Rachel's Christmas Tree</h1>
+    <p>• 抓握/张开：控制树的状态</p>
+    <p>• 大拇指👍：更换树的颜色</p>
+</div>
+
+<video id="video-input" autoplay playsinline></video>
+<div id="canvas-container"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+
+<script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.158.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.158.0/examples/jsm/"
+        }
+    }
+</script>
+
+<script type="module">
+    import * as THREE from 'three';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+    let scene, camera, renderer, composer, treeGroup, backgroundParticlesGroup;
+    let elements = []; 
+    let state = 'CLOSED';
+    
+    // 您指定的 5 种颜色主题
+    const colorThemes = [
+        { main: 0xd4af37, secondary: 0xfff3af }, // 初始黄金
+        { main: 0xbfe9ff, secondary: 0xffffff }, // 冰雪
+        { main: 0xc1121f, secondary: 0x1b7a3c }, // 红绿圣诞
+        { main: 0x00f5d4, secondary: 0x7b2cff }, // 极光
+        { main: 0xd4af37, secondary: 0x111111 }  // 黑金
+    ];
+    let currentColorIndex = 0;
+    let isThumbGestureActive = false;
+
+    function initScene() {
+        scene = new THREE.Scene();
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 2, 25);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.6, 0.4, 0.85);
+        composer.addPass(bloom);
+
+        treeGroup = new THREE.Group();
+        scene.add(treeGroup);
+        backgroundParticlesGroup = new THREE.Group();
+        scene.add(backgroundParticlesGroup);
+
+        createTreeElements();        
+        createBackgroundParticles(); 
+        addLights();
+        
+        animate();
+        document.getElementById('loading').style.opacity = '0';
+        setTimeout(() => document.getElementById('loading').remove(), 500);
+    }
+
+    function createStarShape(radius, innerRadius) {
+        const shape = new THREE.Shape();
+        const spikes = 5;
+        const step = Math.PI / spikes;
+        for (let i = 0; i < spikes * 2; i++) {
+            const r = (i % 2 === 0) ? radius : innerRadius;
+            const angle = i * step - Math.PI / 2;
+            shape[i === 0 ? 'moveTo' : 'lineTo'](Math.cos(angle) * r, -Math.sin(angle) * r);
+        }
+        shape.closePath();
+        return shape;
+    }
+
+    function createTreeElements() {
+        const geoms = [
+            new THREE.SphereGeometry(0.1, 24, 24),
+            new THREE.BoxGeometry(0.12, 0.12, 0.12),
+            new THREE.IcosahedronGeometry(0.14, 2)
+        ];
+        
+        const TREE_MAX_RADIUS = 5.5; 
+        const TREE_HEIGHT = 12;
+
+        // 内部粒子
+        for (let i = 0; i < 2500; i++) {
+            const mat = new THREE.MeshStandardMaterial({
+                color: colorThemes[0].main, metalness: 0.9, roughness: 0.2,
+                emissive: colorThemes[0].main, emissiveIntensity: 0.3
+            });
+            const mesh = new THREE.Mesh(geoms[0], mat);
+            const s = 0.4 + Math.random() * 1.3;
+            mesh.scale.set(s, s, s);
+
+            const h = Math.random(); 
+            const r = Math.pow(1 - h, 1.1) * TREE_MAX_RADIUS; 
+            const theta = Math.random() * Math.PI * 2;
+            
+            const closedPos = new THREE.Vector3(
+                Math.cos(theta) * Math.sqrt(Math.random()) * r,
+                h * TREE_HEIGHT - (TREE_HEIGHT / 2),
+                Math.sin(theta) * Math.sqrt(Math.random()) * r
+            );
+            mesh.position.copy(closedPos);
+            mesh.userData = { 
+                closedPos, 
+                scatterPos: new THREE.Vector3((Math.random()-0.5)*50, (Math.random()-0.5)*50, (Math.random()-0.5)*50),
+                rot: new THREE.Vector3(Math.random()*0.02, Math.random()*0.02, 0),
+                type: 'main'
+            };
+            treeGroup.add(mesh);
+            elements.push(mesh);
+        }
+
+        // 外部丝带
+        const RIBBON_COUNT = 350;
+        for (let i = 0; i < RIBBON_COUNT; i++) {
+            const mat = new THREE.MeshStandardMaterial({ 
+                color: colorThemes[0].secondary, metalness: 1, 
+                emissive: colorThemes[0].secondary, emissiveIntensity: 1 
+            });
+            const mesh = new THREE.Mesh(geoms[i % 3], mat);
+            const s = 0.8 + Math.random() * 1.5;
+            mesh.scale.set(s, s, s);
+
+            const ratio = 0.1 + (i / RIBBON_COUNT) * 0.8;
+            const t = ratio * Math.PI * 14; 
+            const r = (1 - ratio) * (TREE_MAX_RADIUS + 0.2); 
+            const closedPos = new THREE.Vector3(Math.cos(t) * r, ratio * TREE_HEIGHT - (TREE_HEIGHT / 2), Math.sin(t) * r);
+
+            mesh.position.copy(closedPos);
+            mesh.userData = { 
+                closedPos, 
+                scatterPos: new THREE.Vector3((Math.random()-0.5)*60, (Math.random()-0.5)*60, (Math.random()-0.5)*60),
+                rot: new THREE.Vector3(Math.random()*0.05, Math.random()*0.05, 0),
+                type: 'secondary'
+            };
+            treeGroup.add(mesh);
+            elements.push(mesh);
+        }
+
+        // 顶部星星
+        const starShape = createStarShape(1.2, 0.5);
+        const starGeom = new THREE.ExtrudeGeometry(starShape, { depth: 0.3, bevelEnabled: true, bevelThickness: 0.1, bevelSize: 0.1 });
+        const starMat = new THREE.MeshStandardMaterial({ 
+            color: colorThemes[0].secondary, emissive: colorThemes[0].secondary, emissiveIntensity: 2, metalness: 1, roughness: 0.2
+        });
+        const star = new THREE.Mesh(starGeom, starMat);
+        star.scale.set(0.6, 0.6, 0.6);
+        starGeom.center();
+        star.position.set(0, (TREE_HEIGHT / 2) + 0.6, 0); 
+        star.userData = { 
+            closedPos: star.position.clone(), 
+            scatterPos: new THREE.Vector3(0, 35, 0),
+            rot: new THREE.Vector3(0, 0.02, 0.01),
+            type: 'secondary'
+        }; 
+        treeGroup.add(star);
+        elements.push(star);
+    }
+
+    // 切换颜色函数：移除了灯光操作
+    window.nextTreeColor = () => {
+        currentColorIndex = (currentColorIndex + 1) % colorThemes.length;
+        const theme = colorThemes[currentColorIndex];
+        
+        elements.forEach(el => {
+            // 跳过背景星尘粒子，保持白色
+            if (el.userData.type === 'bg') return;
+
+            let targetColor = el.userData.type === 'main' ? theme.main : theme.secondary;
+
+            // 平滑切换粒子的基础颜色和自发光颜色
+            gsap.to(el.material.color, { 
+                r: (targetColor >> 16 & 255) / 255, 
+                g: (targetColor >> 8 & 255) / 255, 
+                b: (targetColor & 255) / 255, 
+                duration: 1.2 
+            });
+            gsap.to(el.material.emissive, { 
+                r: (targetColor >> 16 & 255) / 255, 
+                g: (targetColor >> 8 & 255) / 255, 
+                b: (targetColor & 255) / 255, 
+                duration: 1.2 
+            });
+        });
+    };
+
+    function createBackgroundParticles() {
+        const bgGeom = new THREE.SphereGeometry(0.06, 6, 6);
+        const bgMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.2 });
+        for (let i = 0; i < 400; i++) {
+            const mesh = new THREE.Mesh(bgGeom, bgMat);
+            const radius = 50 + Math.random() * 50;
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos(Math.random() * 2 - 1);
+            mesh.position.set(radius * Math.sin(phi) * Math.cos(theta), radius * Math.sin(phi) * Math.sin(theta), radius * Math.cos(phi));
+            mesh.userData = { closedPos: mesh.position.clone(), scatterPos: mesh.position.clone(), rot: new THREE.Vector3(Math.random()*0.01, Math.random()*0.01, 0), type: 'bg' };
+            backgroundParticlesGroup.add(mesh);
+            elements.push(mesh);
+        }
+    }
+
+    function addLights() {
+        scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+        const p = new THREE.PointLight(0xffffff, 60); // 固定为白色灯光
+        p.position.set(10, 15, 10);
+        scene.add(p);
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+        if (state === 'CLOSED') {
+            treeGroup.rotation.y += 0.005;
+            elements.forEach(el => {
+                el.rotation.x += el.userData.rot.x;
+                el.rotation.y += el.userData.rot.y;
+            });
+        }
+        composer.render();
+    }
+
+    window.updateTree = (newState) => {
+        if (state === newState) return;
+        state = newState;
+        elements.forEach(el => {
+            const target = (state === 'CLOSED') ? el.userData.closedPos : el.userData.scatterPos;
+            gsap.to(el.position, { x: target.x, y: target.y, z: target.z, duration: 2, ease: "expo.inOut" });
+        });
+    }
+
+    async function startAI() {
+        const video = document.getElementById('video-input');
+        try {
+            const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+            hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6 });
+            
+            hands.onResults(results => {
+                if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) return;
+                const lm = results.multiHandLandmarks[0];
+                
+                // 1. 抓握判定
+                const isFist = lm[8].y > lm[6].y && lm[12].y > lm[10].y;
+                updateTree(isFist ? 'CLOSED' : 'SCATTER');
+
+                // 2. 大拇指判定
+                const isThumbUp = lm[4].y < lm[3].y && lm[4].y < lm[2].y && 
+                                  lm[8].y > lm[6].y && lm[12].y > lm[10].y;
+
+                if (isThumbUp && !isThumbGestureActive) {
+                    window.nextTreeColor();
+                    isThumbGestureActive = true;
+                    setTimeout(() => { isThumbGestureActive = false; }, 1000);
+                }
+            });
+
+            const cam = new Camera(video, { onFrame: async () => await hands.send({ image: video }), width: 640, height: 480 });
+            cam.start();
+        } catch (e) { console.warn("AI 启动失败:", e); }
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight); composer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    initScene();
+    startAI();
+</script>
+</body>
+</html>
